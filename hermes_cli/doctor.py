@@ -55,6 +55,7 @@ from hermes_cli.doctor_tools import (
     _check_terminal_backend,
     _check_tool_availability,
 )
+from hermes_cli.doctor_git import check_git_update_health as _check_git_update_health
 from hermes_cli.doctor_state import (
     _check_checkpoint_store,
     _check_cron_store,
@@ -127,7 +128,8 @@ DOCTOR_CHECKS = (
     (None, _check_gateway_supervision), ('Web Surface & Sessions', _check_web_surface),
     (None, _check_command_installation), (None, _check_windows_profile_home_leftovers),
     ('External Tools', _check_git_and_rg), (None, _check_terminal_backend), (None, _check_node_and_browser),
-    (None, _check_npm_audit), ('API Connectivity', _check_api_connectivity),
+    (None, _check_npm_audit), ('Checkout & Updates', _check_git_update_health),
+    ('API Connectivity', _check_api_connectivity),
     ('Tool Availability', _check_tool_availability), ('Skills Hub', _check_skills_hub),
     ('Memory Provider', _check_memory_provider), (None, _check_plugins_disabled_by_update),
     (None, _check_plugins_in_both_lists), (None, _check_shadowed_bundled_plugins),

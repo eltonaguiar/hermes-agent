@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -517,11 +518,43 @@ def cmd_doctor(args) -> int:
             # Doctor is the expensive-path tool: re-hash the realized
             # bytes. Boot checks stay O(1) json compares.
             print(f"✗ {name}: realized bytes do not match recorded digest")
+            for line in _doctor_digest_detail(entry, name):
+                print(line)
             bad += 1
             continue
         print(f"✓ {name} {fact['version']}")
     bad += _doctor_uv_cache(repair=getattr(args, "repair", False))
     return 1 if bad else 0
+
+
+def _doctor_digest_detail(entry: Path, name: str) -> list[str]:
+    """Name the files that changed since the entry was published and the way to a clean one.
+
+    A bare "realized bytes do not match recorded digest" gives the user nothing to act on.
+    Runtime-regenerated files (Git for Windows rewrites ``etc/hosts`` and ``etc/mtab``) make
+    the digest stale without any tampering, and a deliberate ``hermes pm install NAME`` is the
+    documented remedy: it re-verifies and re-stages the entry, then records the new digest.
+    """
+    lines = []
+    newer = []
+    try:
+        entry_ctime = entry.stat().st_ctime
+        for dirpath, dirnames, filenames in os.walk(entry):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            for fname in filenames:
+                path = Path(dirpath) / fname
+                try:
+                    if path.lstat().st_mtime > entry_ctime + 60:
+                        newer.append(path.relative_to(entry).as_posix())
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    if newer:
+        shown = ", ".join(sorted(newer)[:8]) + (" …" if len(newer) > 8 else "")
+        lines.append(f"  changed after install: {shown}")
+    lines.append(f"  re-stage and re-record: hermes pm install {name}")
+    return lines
 
 
 def _doctor_uv_cache(*, repair: bool) -> int:

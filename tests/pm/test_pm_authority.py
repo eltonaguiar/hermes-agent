@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 from pathlib import Path
 
@@ -417,6 +418,35 @@ def test_doctor_flags_tampered_entry_bytes(pm_env, capsys):
 
     binary.write_bytes(original)
     assert cmd_doctor(None) == 0
+
+
+def test_doctor_digest_mismatch_names_changed_files_and_remedy(pm_env, capsys):
+    """A bare digest mismatch is not actionable: name what changed after install and how to
+    re-stage the tool (``hermes pm install NAME``)."""
+    import time
+
+    from pm.cli import cmd_doctor
+    from pm.install import ensure
+
+    ensure("faketool", base_env={})
+    assert cmd_doctor(None) == 0
+    capsys.readouterr()
+
+    fact = Facts(paths.facts_path()).get("faketool")
+    entry = paths.store_root() / fact["entry"]
+    changed = entry / "etc" / "hosts"
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+    # Make it look regenerated after the entry was published.
+    later = time.time() + 3600
+    os.utime(changed, (later, later))
+    os.utime(entry, (later - 3600, later - 3600))
+
+    assert cmd_doctor(None) == 1
+    out = capsys.readouterr().out
+    assert "faketool: realized bytes do not match recorded digest" in out
+    assert "changed after install: etc/hosts" in out
+    assert "re-stage and re-record: hermes pm install faketool" in out
 
 
 def test_tree_digest_ignores_pycache(pm_env, monkeypatch):

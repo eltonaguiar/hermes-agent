@@ -73,6 +73,37 @@ def test_clean_tree_reports_no_known_vulnerabilities(capsys):
     assert issues == []
 
 
+def test_audit_names_advisory_patched_version_and_url_without_extra_network(capsys):
+    """The audit JSON already names the package, affected/patched versions and advisory URL;
+    the doctor prints them as one info line instead of only counts."""
+    stdout = json.dumps({
+        "advisories": {
+            "1253787": {
+                "findings": [{"version": "8.0.1", "paths": ["web>vitest>jsdom>parse5"],
+                               "dev": True, "optional": True}],
+                "id": 1253787,
+                "title": "parse5: denial of service",
+                "module_name": "parse5",
+                "vulnerable_versions": ">=7.0.0 <8.1.1",
+                "patched_versions": ">=8.1.1",
+                "severity": "high",
+                "github_advisory_id": "GHSA-wp8c-jm64-5g84",
+                "url": "https://github.com/advisories/GHSA-wp8c-jm64-5g84",
+            }
+        },
+        "metadata": {"vulnerabilities": {"high": 1, "moderate": 0, "critical": 0}},
+    })
+    out, issues = _run_audit_one(capsys, ["--filter", "{./web}..."], stdout)
+    assert "parse5: high" in out
+    assert "installed 8.0.1" in out
+    assert "patched >=8.1.1" in out
+    assert "dev/build only" in out
+    assert "GHSA-wp8c-jm64-5g84" in out
+    assert "https://github.com/advisories/GHSA-wp8c-jm64-5g84" in out
+    assert "hermes pm update --pnpm" in out
+    assert len(issues) == 1
+
+
 def test_failed_audit_is_never_reported_as_clean(capsys):
     """pnpm prints a failed audit (no lockfile, a registry without the audit endpoint) to stderr with
     an empty stdout; npm prints ``{"error": ...}`` (ENOLOCK). Neither carries counts."""

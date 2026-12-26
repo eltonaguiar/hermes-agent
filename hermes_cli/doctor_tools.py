@@ -4,6 +4,7 @@ Split out of ``hermes_cli/doctor.py``, which re-exports every name so ``hermes_c
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -411,6 +412,77 @@ def _plural(n: int) -> str:
     return "vulnerability" if n == 1 else "vulnerabilities"
 
 
+def _audit_advisories(stdout: str) -> list[dict]:
+    """Normalise the advisory rows of a pnpm or npm ``audit --json`` output.
+
+    pnpm (v12) answers ``{"advisories": {id: {module_name, severity, vulnerable_versions,
+    patched_versions, github_advisory_id, url, findings: [{version, dev, optional}]}}}``;
+    npm answers ``{"vulnerabilities": {name: {severity, range, via: [...], fixAvailable}}}``.
+    Each row: ``name``, ``severity``, ``versions``, ``patched``, ``advisory``, ``url``, ``dev_only``.
+    A malformed/unknown shape yields [] — the count lines carry the finding regardless.
+    """
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    rows: list[dict] = []
+    advisories = data.get("advisories")
+    if isinstance(advisories, dict):
+        for adv in advisories.values():
+            if not isinstance(adv, dict):
+                continue
+            findings = [f for f in (adv.get("findings") or []) if isinstance(f, dict)]
+            versions = sorted({str(f.get("version")) for f in findings if f.get("version")})
+            rows.append({
+                "name": str(adv.get("module_name") or adv.get("name") or "?"),
+                "severity": str(adv.get("severity") or "?"),
+                "versions": versions,
+                "patched": str(adv.get("patched_versions") or ""),
+                "advisory": str(adv.get("github_advisory_id") or adv.get("id") or ""),
+                "url": str(adv.get("url") or ""),
+                "dev_only": bool(findings) and all(f.get("dev") for f in findings),
+            })
+        return rows
+    vulnerabilities = data.get("vulnerabilities")
+    if isinstance(vulnerabilities, dict):
+        for name, vuln in vulnerabilities.items():
+            if not isinstance(vuln, dict):
+                continue
+            via = [v for v in (vuln.get("via") or []) if isinstance(v, dict)]
+            first = via[0] if via else {}
+            fix = vuln.get("fixAvailable")
+            patched = str(fix.get("version")) if isinstance(fix, dict) and fix.get("version") else ""
+            rows.append({
+                "name": str(name),
+                "severity": str(vuln.get("severity") or "?"),
+                "versions": sorted({str(n.get("version")) for n in (vuln.get("nodes") or []) if isinstance(n, dict) and n.get("version")}),
+                "patched": patched,
+                "advisory": str(first.get("ghsa_id") or ""),
+                "url": str(first.get("url") or ""),
+                "dev_only": False,
+            })
+    return rows
+
+
+def _print_audit_advisories(rows: list[dict]) -> None:
+    """One info line per advisory: what package, how bad, which versions are affected,
+    which version fixes it, and where to read the advisory (from the audit JSON itself,
+    no extra network call)."""
+    for row in rows:
+        bits = [row["severity"]]
+        if row["versions"]:
+            bits.append("installed " + ", ".join(row["versions"]))
+        if row["patched"]:
+            bits.append(f"patched {row['patched']}")
+        if row["dev_only"]:
+            bits.append("dev/build only")
+        ref = " ".join(p for p in (row["advisory"], row["url"]) if p)
+        check_info(f"  ^ {row['name']}: " + ", ".join(bits) + (f" — {ref}" if ref else "")
+                    + " — fix the lockfile upstream; `hermes pm update --pnpm` refreshes a local one")
+
+
 def _audit_one(tool: str, cwd, label: str, audit_extra: list[str], manual_issues: list[str]) -> None:
     """Run one `pnpm audit --json` / `npm audit --json` and report; any failure is silently skipped.
 
@@ -450,6 +522,7 @@ def _audit_one(tool: str, cwd, label: str, audit_extra: list[str], manual_issues
             else:
                 lockfile = "pnpm-lock.yaml" if audit_extra else "package-lock.json"
                 check_info(f"  ^ runtime dependency tree; report/pin the fix in {lockfile} — see #116774")
+            _print_audit_advisories(_audit_advisories(audit_result.stdout))
             manual_issues.append(
                 f"{label} has {total} npm {_plural(total)}; wait for an upstream lockfile fix, then update "
                 "your installation (Docker: pull a rebuilt image; recreating the same image restores the same dependencies)"
