@@ -98,7 +98,7 @@ from hermes_cli.old_updater_deps import (
     _write_update_incomplete_marker)
 from hermes_cli.update_cmd_git import (
     OFFICIAL_REPO_URL, OFFICIAL_REPO_URLS, SKIP_UPSTREAM_PROMPT_FILE, _ORPHAN_RESCUE_REFS_TO_KEEP,
-    _ORPHAN_RESCUE_REF_MAX_AGE_DAYS, _add_upstream_remote, _assess_parked_branch_switch,
+    _ORPHAN_RESCUE_REF_MAX_AGE_DAYS, _add_upstream_remote, _assess_parked_branch_switch, _base_git_cmd,
     _branch_head_label, _branch_head_suffix, _classify_fetch_failure, _count_commits_between,
     _damaged_checkout_message, _discard_lockfile_churn, _enclosing_repo_of_checkout, _ensure_non_trampoline_git,
     _exit_compat_branch_switch, _get_origin_url, _git_is_trampoline, _has_upstream_remote, _is_fork,
@@ -669,14 +669,6 @@ def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, ch
         _check.report_shallow_verdict(git_cmd, root, compare_branch)
     else:
         _check.report_rev_list_verdict(git_cmd, root, compare_branch)
-
-
-def _base_git_cmd() -> list[str]:
-    """``git`` argv; Windows adds ``-c windows.appendAtomically=false`` (git can fail "unable to
-    write loose object file: Invalid argument" on non-atomic appends)."""
-    if sys.platform == "win32":
-        return ["git", "-c", "windows.appendAtomically=false"]
-    return ["git"]
 
 
 def _is_shallow_checkout(git_cmd) -> bool:
@@ -1625,8 +1617,11 @@ def _prepare_git_command(*, checkout_move=None) -> tuple[bool, list, bool]:
     is_fork = _is_fork(origin_url)
 
     if is_fork:
+        # origin can be https://user:token@github.com/... and this line lands in
+        # logs/update.log: never print the credential part.
+        from hermes_cli.plugins_cmd_git import _scrub_git_url
         print("⚠ Updating from fork:")
-        print(f"  {origin_url}")
+        print(f"  {_scrub_git_url(origin_url or '')}")
         print()
     return use_zip_update, git_cmd, is_fork
 
@@ -1863,12 +1858,16 @@ def _cmd_update_impl(args, gateway_mode: bool):
     _record_pre_update_backup_outcome(args, pre_update_snapshot_id)
     _record_snapshot_stage(args, pre_update_snapshot_id)
     from hermes_cli.update_stage import publish_stage
-    publish_stage("Downloading updates")  # a failed backup never stops the update
+    # A failed backup never stops the update. Name the long waits instead of
+    # folding the gateway drain and the git repair/fetch into one "Downloading updates"
+    # label: that label covered 36 of this run's 49 minutes on a Windows install.
+    publish_stage("Waiting for gateway idle")
 
     _windows_gateway_resume = _pause_gateways_for_update(opts)
     if _windows_gateway_resume:
         import atexit as _atexit
         _atexit.register(_m()._resume_windows_gateways_after_update, _windows_gateway_resume)
+    publish_stage("Downloading updates")
     desktop_dir = _m().PROJECT_ROOT / "apps" / "desktop"
     # An installed Hermes.app only this update refreshes counts even with no release/ build
     # beside it: without one it was never rebuilt, so it never got newer (#52339).
@@ -1901,6 +1900,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         return
 
     try:
+        publish_stage("Fetching the update")
         _check.report_pack_tidy(_m().PROJECT_ROOT)
         # Shallow installer checkouts collect one `.git/shallow` graft per past depth-1 fetch
         # (#105951); stale grafts break merge-base and push this run into the divergence path.

@@ -32,6 +32,14 @@ _BAR = "=" * 68
 _UPSTREAM_ADD_CMD = "git remote add upstream https://github.com/NousResearch/hermes-agent.git"
 
 
+def _base_git_cmd() -> list[str]:
+    """``git`` argv; Windows adds ``-c windows.appendAtomically=false`` (git can fail "unable to
+    write loose object file: Invalid argument" on non-atomic appends)."""
+    if sys.platform == "win32":
+        return ["git", "-c", "windows.appendAtomically=false"]
+    return ["git"]
+
+
 def _git_ok(git_cmd, args, cwd, **kw) -> bool:
     """True when ``_git_run`` exits 0; any exception counts as failure."""
     return _git_stdout(git_cmd, args, cwd, **kw) is not None
