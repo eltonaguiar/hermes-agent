@@ -29,6 +29,9 @@ DEFAULT_TTL_MINUTES = 20
 
 _INDEX_FILENAME = "extract-index.json"
 _INDEX_MAX_ENTRIES = 500  # oldest entries evicted past this
+# Page files outlive the TTL for the transcript's sake (a tool result may be paged days later), then
+# the hourly housekeeping sweep reclaims them. Kept in step with cache/terminal-output and cache/exec.
+_WEB_CACHE_MAX_AGE_HOURS = 7 * 24
 
 
 def _web_config() -> dict:
@@ -184,14 +187,48 @@ def _save_index(index: dict) -> None:
         return
     path = d / _INDEX_FILENAME
     try:
+        evicted: list = []
         if len(index) > _INDEX_MAX_ENTRIES:
             newest = sorted(index.items(), key=lambda kv: kv[1].get("fetched_at", 0), reverse=True)
-            index = dict(newest[:_INDEX_MAX_ENTRIES])
+            kept = dict(newest[:_INDEX_MAX_ENTRIES])
+            evicted = [(k, v) for k, v in index.items() if k not in kept]
+            index = kept
         # CLI, gateway, cron, and subagents all write this index; the replace is atomic, so the worst case
         # under concurrent writers is a lost insert, never a truncated index.
         atomic_json_write(path, index, indent=None)
+        # An evicted row can never be served again, so its page file is dead weight: unlink it too
+        # (after the index write, so a crash leaves an orphan for the age sweep, never a dangling hit).
+        # The index is plain JSON on disk, so confine the unlink to cache/web like the read path does.
+        for _key, entry in evicted:
+            with suppress(OSError):
+                target = Path(entry.get("file") or "")
+                if target.name and d.resolve() in target.resolve().parents:
+                    target.unlink()
     except Exception as exc:
         logger.debug("Failed to save web extract cache index: %s", exc)
+
+
+def cleanup_web_cache(max_age_hours: float = _WEB_CACHE_MAX_AGE_HOURS) -> int:
+    """Delete page files under ``cache/web`` older than *max_age_hours*; returns count removed.
+
+    Same contract as the other ``cleanup_*_cache`` helpers the gateway housekeeping loop runs hourly.
+    Only ``*.md`` page bodies are matched (the extract index and the truncate-store files are both
+    ``.md``-named by their writers, and ``extract-index.json`` is not), and index rows whose file is
+    gone are dropped so the index stops describing unreachable files. A missing directory or file
+    is skipped: the next sweep retries it.
+    """
+    from utils import unlink_files_older_than
+    d = _cache_dir()
+    if d is None:
+        return 0
+    removed = unlink_files_older_than(d, "*.md", max_age_hours * 3600)
+    with _index_lock:
+        index = _load_index()
+        live = {k: v for k, v in index.items()
+                if (f := v.get("file")) and Path(f).is_file()}
+        if len(live) != len(index):
+            _save_index(live)
+    return removed
 
 
 def _url_digest(url: str, format: Optional[str], provider: str = "") -> str:

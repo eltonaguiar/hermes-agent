@@ -30,8 +30,24 @@ See [advanced settings](../reference/advanced-settings.md) for recovery, display
 ├── skills/         # Agent-created skills (managed via skill_manage tool)
 ├── cron/           # Scheduled jobs
 ├── sessions/       # Gateway sessions
+├── cache/          # Regenerable data; most subdirs are reaped (see below)
 └── logs/           # Logs (errors.log, gateway.log — secrets auto-redacted)
 ```
+
+Under `cache/`, only some directories are reaped automatically, and that difference is
+what matters when a disk fills:
+
+| Directory | Holds | Reaped by |
+|---|---|---|
+| `scratch/` | per-task scratch files (`TMPDIR`) | idle prune after the scratch window |
+| `terminal/` | terminal session temp artifacts | idle prune |
+| `terminal-output/` | spilled terminal output (`out-*.log`) | 7-day age sweep |
+| `exec/` | `execute_code` stdout spills (`stdout-*.txt`) | 7-day age sweep |
+| `web/` | `web_extract` page bodies (`*.md`) | evicted index rows unlinked at once; 7-day age sweep for the rest |
+| `spillover/`, `pruned/` | archived tool results | session retention (referenced files leave with their session) |
+
+Anything else under `cache/` is permanent until you delete it, and `hermes doctor`
+warns once such a directory passes 1 GB.
 
 ## Managing Configuration
 

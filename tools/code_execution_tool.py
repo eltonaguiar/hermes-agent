@@ -54,6 +54,26 @@ MAX_STDOUT_BYTES = 50_000    # 50 KB
 MAX_STDERR_BYTES = 10_000    # 10 KB
 # Hard ceiling on the spilled file (as web_tools' MAX_STORED_TEXT_CHARS): a runaway print loop must not fill the disk.
 MAX_SPILLED_STDOUT_BYTES = 5_000_000
+# A spill only serves the session that produced it (the transcript's read_file promise), so the hourly
+# housekeeping sweep reclaims it after the default session-retention window, like cache/terminal-output.
+EXEC_SPILL_MAX_AGE_HOURS = 7 * 24
+EXEC_SPILL_PATTERN = "stdout-*.txt"
+
+
+def cleanup_exec_cache(max_age_hours: float = EXEC_SPILL_MAX_AGE_HOURS) -> int:
+    """Delete ``stdout-*.txt`` spills under ``cache/exec`` older than *max_age_hours*; returns count.
+
+    Same contract as the other ``cleanup_*_cache`` helpers the gateway housekeeping loop runs hourly.
+    Hosted spills (``exec-stdout-*`` in the agent's own sandbox) live outside ``cache/exec`` and are
+    never touched here. A missing directory or file is skipped: the next sweep retries it.
+    """
+    try:
+        from hermes_constants import get_hermes_dir
+        from utils import unlink_files_older_than
+        cache_dir = get_hermes_dir("cache/exec", "exec_spill")
+    except Exception:
+        return 0
+    return unlink_files_older_than(cache_dir, EXEC_SPILL_PATTERN, max_age_hours * 3600)
 
 
 def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[str, Any]]:
