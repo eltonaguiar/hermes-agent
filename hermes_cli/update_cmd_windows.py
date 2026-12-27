@@ -928,13 +928,6 @@ def _windows_gateway_busy_units(units: list) -> list:
     return [u for u in units if not (u.get("kind") == "cron" and u.get("restart_safe") is True)]
 
 
-def _windows_gateway_busy(pid: int, home: Path) -> bool:
-    count, units = _windows_gateway_work(pid, home)
-    # Delegations can be absent from the count; external restart-safe cron runs survive the stop.
-    safe = len(units) - len(_windows_gateway_busy_units(units))
-    return max(count, len(units)) > safe
-
-
 def _windows_wait_details(listeners: dict[int, Path]) -> tuple[list[str], list[tuple[int, Path, int, list]]]:
     """``(busy_pids, details)`` where each detail is ``(pid, home, active_agents, holding_units)``."""
     busy = []

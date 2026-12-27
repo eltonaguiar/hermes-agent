@@ -9,22 +9,30 @@ from __future__ import annotations
 
 import io
 from contextlib import redirect_stdout
-from pathlib import Path
 
 from hermes_cli import update_cmd
 
 
-def test_fork_origin_url_is_scrubbed_before_printing(monkeypatch):
+def test_fork_origin_url_is_scrubbed_before_printing(monkeypatch, tmp_path):
     raw_url = "https://eltonaguiar:ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKE@github.com/eltonaguiar/hermes-agent.git"
 
+    # The checkout needs a .git directory: without one _prepare_git_command takes the
+    # ZIP-update path and, on every non-Windows host, exits with "Not a git repository"
+    # before it ever reaches the fork URL print. Stubbing sys.platform to "win32" would
+    # make this test pass by pretending to be a platform it is not; a real .git keeps the
+    # fork-scrub assertion running on the host's actual platform.
+    project_root = tmp_path / "hermes-agent"
+    (project_root / ".git").mkdir(parents=True)
+
     class M:
-        PROJECT_ROOT = Path("C:/fake/hermes-agent")
+        PROJECT_ROOT = project_root
         _get_origin_url = staticmethod(lambda gc, root: raw_url)
 
     monkeypatch.setattr(update_cmd, "_m", lambda: M)
     monkeypatch.setattr(update_cmd, "_discard_lockfile_churn", lambda *a, **k: None)
     monkeypatch.setattr(update_cmd, "_normalize_managed_eol", lambda *a, **k: None)
     monkeypatch.setattr(update_cmd, "_ensure_non_trampoline_git", lambda gc: gc)
+    monkeypatch.setattr(update_cmd, "_enclosing_repo_of_checkout", lambda gc, root: None)
     monkeypatch.setattr(update_cmd, "_is_fork", lambda url: True)
 
     buf = io.StringIO()
