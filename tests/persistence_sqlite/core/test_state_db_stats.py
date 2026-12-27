@@ -233,3 +233,95 @@ def test_render_handles_all_none_stats():
     empty["fts_tables"] = None
     lines = _render_state_db_stats(empty, holders=None)
     assert isinstance(lines, list)  # must not raise
+
+
+def _blob(lines) -> str:
+    return " | ".join(" ".join(str(part) for part in line) for line in lines)
+
+
+def test_render_large_db_with_auto_prune_enabled_stops_suggesting_it():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+
+    big = STATE_DB_SIZE_WARN_BYTES + 1
+    blob = _blob(_render_state_db_stats(
+        _base_stats(logical_size_bytes=big), sessions_config={"auto_prune": True, "retention_days": 90},
+    ))
+    assert "consider enabling sessions.auto_prune" not in blob
+    assert "auto_prune is already enabled" in blob
+    assert "retention_days=90" in blob
+    assert "not unbounded growth" in blob
+
+
+def test_render_large_db_with_auto_prune_disabled_still_suggests_it():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+
+    big = STATE_DB_SIZE_WARN_BYTES + 1
+    blob = _blob(_render_state_db_stats(
+        _base_stats(logical_size_bytes=big), sessions_config={"auto_prune": False},
+    ))
+    assert "consider enabling sessions.auto_prune" in blob
+
+
+def test_render_large_db_with_unknown_config_keeps_generic_advice():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+
+    big = STATE_DB_SIZE_WARN_BYTES + 1
+    blob = _blob(_render_state_db_stats(_base_stats(logical_size_bytes=big)))
+    assert "consider enabling sessions.auto_prune" in blob
+
+
+def test_reclaimable_bytes_is_freelist_times_page_size():
+    from hermes_cli.doctor_state import _reclaimable_bytes
+
+    assert _reclaimable_bytes({"freelist_count": 96, "page_size": 4096}) == 96 * 4096
+    assert _reclaimable_bytes({"freelist_count": None, "page_size": 4096}) is None
+    assert _reclaimable_bytes({}) is None
+
+
+def test_render_large_db_with_auto_prune_quotes_reclaimable_bytes():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+
+    big = STATE_DB_SIZE_WARN_BYTES + 1
+    blob = _blob(_render_state_db_stats(
+        _base_stats(logical_size_bytes=big, freelist_count=1000, page_size=4096),
+        sessions_config={"auto_prune": True, "retention_days": 30},
+    ))
+    assert "reclaimable now (freelist 1,000 pages)" in blob
+
+
+def test_render_large_db_with_auto_prune_reports_retention_cutoff():
+    from datetime import UTC, datetime
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+
+    big = STATE_DB_SIZE_WARN_BYTES + 1
+    blob = _blob(_render_state_db_stats(
+        _base_stats(logical_size_bytes=big),
+        sessions_config={"auto_prune": True, "retention_days": 90},
+        now=datetime(2026, 12, 27, tzinfo=UTC),
+    ))
+    assert "deletes sessions older than 2026-09-28" in blob
+
+
+def test_render_large_db_with_auto_prune_and_unset_retention():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+
+    big = STATE_DB_SIZE_WARN_BYTES + 1
+    blob = _blob(_render_state_db_stats(
+        _base_stats(logical_size_bytes=big), sessions_config={"auto_prune": True},
+    ))
+    assert "retention_days is unset" in blob
+
+
+def test_state_db_size_issue_skips_already_enabled_auto_prune():
+    from hermes_cli.doctor_state import _state_db_size_issue
+
+    detail = ("sessions.auto_prune is already enabled (retention_days=7; deletes sessions older than "
+              "2026-12-20); 144.0 MB reclaimable now (freelist 36,906 pages)")
+    assert _state_db_size_issue(detail) is None
+
+
+def test_state_db_size_issue_still_reports_the_enable_suggestion():
+    from hermes_cli.doctor_state import _state_db_size_issue
+
+    issue = _state_db_size_issue("consider enabling sessions.auto_prune in config.yaml to bound growth")
+    assert issue is not None and "enable sessions.auto_prune" in issue

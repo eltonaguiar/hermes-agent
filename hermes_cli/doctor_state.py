@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_info, check_ok, check_warn, doctor_check, ensure_dir,
@@ -35,6 +36,40 @@ def _doctor_memory_config(hermes_home: Path | None = None) -> dict:
 STATE_DB_SIZE_WARN_BYTES = 1 * 1024 * 1024 * 1024   # 1 GiB logical size
 
 
+def _doctor_sessions_config(hermes_home: Path | None = None) -> dict:
+    """Return the effective sessions section used by the state.db size advisory."""
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.doctor import HERMES_HOME
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+        config_path = (hermes_home if hermes_home is not None else HERMES_HOME) / "config.yaml"
+        if not config_exists(config_path):
+            return {}
+        section = load_user_config_effective(config_path).get("sessions")
+        return section if isinstance(section, dict) else {}
+    except Exception:
+        return {}
+
+
+def _reclaimable_bytes(stats: dict) -> int | None:
+    """Bytes the file could return to the filesystem today: ``freelist_count * page_size``."""
+    freelist, page_size = stats.get("freelist_count"), stats.get("page_size")
+    if freelist is None or page_size is None:
+        return None
+    return freelist * page_size
+
+
+def _retention_cutoff_date(retention_days, now: datetime | None = None) -> str | None:
+    """ISO date before which auto_prune deletes sessions, or None when retention is unset/invalid."""
+    try:
+        days = int(retention_days)
+    except (TypeError, ValueError):
+        return None
+    if days < 0:
+        return None
+    return ((now or datetime.now(UTC)) - timedelta(days=days)).date().isoformat()
+
+
 def _bits(*pairs) -> list:
     """``[fmt() for value, fmt in pairs if value is not None]`` — present-only stat fragments."""
     return [fmt() for value, fmt in pairs if value is not None]
@@ -53,11 +88,17 @@ def host_gateway_note() -> str:
     return f" ({topology.describe()})" if topology is not None else ""
 
 
-def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> list:
+def _render_state_db_stats(stats: dict, holders=None, host_note: str = "",
+                           sessions_config: dict | None = None,
+                           now: datetime | None = None) -> list:
     """Turn a collect_state_db_stats() dict into ``(kind, text, detail)`` rows, kind 'info' / 'warn'.
 
     Pure formatting — no I/O — so it is unit-testable without the doctor CLI. Tolerates None in every field.
     ``host_note`` names the shared host gateway among the holders (see :func:`host_gateway_note`).
+    ``sessions_config`` is the effective ``sessions`` config section; None means unknown (the generic
+    enable-auto_prune advice is kept), an enabled ``auto_prune`` replaces that advice with reclaimable
+    bytes and the effective retention cutoff instead of re-suggesting a setting that is already on.
+    ``now`` pins the cutoff date in tests.
     """
     lines: list = []
     stats = stats or {}
@@ -99,7 +140,22 @@ def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> li
     # pending, an earlier run stopped before tearing down the old index, or the stored FTS layout is an
     # older release's (not just a lagging marker).
     if logical is not None and logical > STATE_DB_SIZE_WARN_BYTES:
-        detail = "consider enabling sessions.auto_prune in config.yaml to bound growth"
+        reclaimable = _reclaimable_bytes(stats)
+        if sessions_config is not None and sessions_config.get("auto_prune"):
+            retention = sessions_config.get("retention_days")
+            cutoff = _retention_cutoff_date(retention, now=now)
+            if cutoff is not None:
+                detail = (f"sessions.auto_prune is already enabled (retention_days={retention}; "
+                          f"deletes sessions older than {cutoff})")
+            else:
+                detail = "sessions.auto_prune is already enabled (retention_days is unset)"
+            if reclaimable is not None:
+                detail += f"; {_human_bytes(reclaimable)} reclaimable now (freelist {freelist:,} pages)"
+            detail += "; the size is retained history within the retention window, not unbounded growth"
+        else:
+            detail = "consider enabling sessions.auto_prune in config.yaml to bound growth"
+            if reclaimable:
+                detail += f" ({_human_bytes(reclaimable)} reclaimable now)"
         structural_fts_upgrade = bool(stats.get("fts_storage_upgrade_needed"))
         if stats.get("fts_rebuild_pending") or stats.get("fts_teardown_pending") or structural_fts_upgrade:
             detail += "; run 'hermes sessions optimize-storage' offline (with the host gateway stopped) to compact FTS storage"
@@ -394,20 +450,32 @@ def _state_db_health(f: Finding, should_fix: bool, state_db_path: Path, _DHH: st
         _repair_state_db(f, should_fix, state_db_path, "fts")
 
 
+def _state_db_size_issue(detail: str) -> str | None:
+    """Issue-summary line for an oversized state.db warning detail; None when nothing is actionable."""
+    if "consider enabling sessions.auto_prune" in detail:
+        return ("state.db is large — enable sessions.auto_prune in config.yaml"
+                + (" and run 'hermes sessions optimize-storage' offline (gateway stopped)"
+                   if "optimize-storage" in detail else ""))
+    if "optimize-storage" in detail:
+        return "state.db is large — run 'hermes sessions optimize-storage' offline (gateway stopped)"
+    return None
+
+
 def _state_db_stats(issues: list, state_db_path: Path) -> None:
     """Health/stats snapshot: strictly read-only (mode=ro) so it is safe against a live DB held by
     the gateway; any failure degrades to one info line rather than failing doctor."""
     with warn_on_error("state.db stats unavailable ({e})", "", report=lambda t, _d: check_info(t)):
         admin = open_store_admin(state_db_path)
-        rows = _render_state_db_stats(admin.stats(), holders=admin.holder_count(), host_note=host_gateway_note())
+        rows = _render_state_db_stats(admin.stats(), holders=admin.holder_count(), host_note=host_gateway_note(),
+                                      sessions_config=_doctor_sessions_config())
         for _kind, _text, _detail in rows:
             if _kind != "warn":
                 check_info(_text + (f" {_detail}" if _detail else ""))
                 continue
             check_warn(_text, _detail)
-            if "auto_prune" in _detail:
-                issues.append("state.db is large — enable sessions.auto_prune in config.yaml"
-                              + (" and run 'hermes sessions optimize-storage' offline (gateway stopped)" if "optimize-storage" in _detail else ""))
+            issue = _state_db_size_issue(_detail)
+            if issue:
+                issues.append(issue)
 
 
 def _state_db_wal(f: Finding, should_fix: bool, state_db_path: Path) -> None:
