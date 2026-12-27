@@ -684,6 +684,49 @@ class TestReadLoggingConfig:
         assert backup == 5
 
 
+class TestRotationConfigAppliesToAllFiles:
+    """logging.max_size_mb / backup_count apply to every file setup_logging creates."""
+
+    DEFAULTS = {
+        "agent.log": (5 * 1024 * 1024, 3),
+        "errors.log": (2 * 1024 * 1024, 2),
+        "gateway.log": (5 * 1024 * 1024, 3),
+        "gui.log": (10 * 1024 * 1024, 5),
+    }
+
+    def _write_config(self, hermes_home, logging_cfg):
+        import hermes_yaml as yaml
+        (hermes_home / "config.yaml").write_text(
+            yaml.safe_dump({"logging": logging_cfg}), encoding="utf-8")
+
+    def _setup_all_modes(self, hermes_home):
+        # gateway.log needs mode="gateway", gui.log needs mode="gui"; agent.log and
+        # errors.log are created by either call.
+        hermes_logging.setup_logging(hermes_home=hermes_home, mode="gateway")
+        hermes_logging.setup_logging(hermes_home=hermes_home, mode="gui")
+        return {
+            Path(handler.baseFilename).name: (handler.maxBytes, handler.backupCount)
+            for handler in hermes_logging._queued_file_handlers
+            if isinstance(handler, RotatingFileHandler)
+        }
+
+    def test_configured_values_reach_every_handler(self, hermes_home):
+        self._write_config(hermes_home, {"max_size_mb": 7, "backup_count": 4})
+        assert self._setup_all_modes(hermes_home) == {
+            name: (7 * 1024 * 1024, 4) for name in self.DEFAULTS
+        }
+
+    def test_quoted_numeric_strings_parse(self, hermes_home):
+        self._write_config(hermes_home, {"max_size_mb": "8", "backup_count": "2"})
+        assert self._setup_all_modes(hermes_home) == {
+            name: (8 * 1024 * 1024, 2) for name in self.DEFAULTS
+        }
+
+    def test_invalid_values_keep_per_file_defaults(self, hermes_home):
+        self._write_config(hermes_home, {"max_size_mb": "lots", "backup_count": -1})
+        assert self._setup_all_modes(hermes_home) == self.DEFAULTS
+
+
 
 class TestExternalRotationRecovery:
     """_ManagedRotatingFileHandler recovers from external rotation.

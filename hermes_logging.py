@@ -418,8 +418,11 @@ def setup_logging(
     cfg_level, cfg_max_size, cfg_backup = _read_logging_config()
     level_name = (log_level or cfg_level or "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
-    max_bytes = (max_size_mb or cfg_max_size or 5) * 1024 * 1024
-    backups = backup_count or cfg_backup or 3
+    # A configured size/backup count applies to every file below; an absent or
+    # unusable value leaves each file on its own default.
+    configured_max_size = _positive_int(max_size_mb) or _positive_int(cfg_max_size)
+    configured_backup = _positive_int(backup_count) or _positive_int(cfg_backup)
+    configured_max_bytes = configured_max_size * 1024 * 1024 if configured_max_size else None
 
     from agent.redact import RedactingFormatter  # lazy: circular at module load
 
@@ -428,10 +431,10 @@ def setup_logging(
     # (filename, level, max_bytes, backup_count, component) — a component gates
     # the file on ``mode`` and restricts it to that component's logger prefixes.
     handler_specs = (
-        ("agent.log", level, max_bytes, backups, None),
-        ("errors.log", logging.WARNING, 2 * 1024 * 1024, 2, None),
-        ("gateway.log", logging.INFO, 5 * 1024 * 1024, 3, "gateway"),
-        ("gui.log", logging.INFO, 10 * 1024 * 1024, 5, "gui"),
+        ("agent.log", level, configured_max_bytes or 5 * 1024 * 1024, configured_backup or 3, None),
+        ("errors.log", logging.WARNING, configured_max_bytes or 2 * 1024 * 1024, configured_backup or 2, None),
+        ("gateway.log", logging.INFO, configured_max_bytes or 5 * 1024 * 1024, configured_backup or 3, "gateway"),
+        ("gui.log", logging.INFO, configured_max_bytes or 10 * 1024 * 1024, configured_backup or 5, "gui"),
     )
     for filename, lvl, size, count, component in handler_specs:
         if component is not None and mode != component:
@@ -1137,6 +1140,21 @@ def _add_rotating_handler(
         handler = routed
     # Queue, not ``addHandler``: the rotation-lock wait never runs on the caller's thread.
     _register_queued_handler(handler)
+
+
+def _positive_int(value) -> Optional[int]:
+    """Return *value* as a positive int, or None if it is not one.
+
+    Config values arrive as YAML types, so a quoted ``"10"`` must count as 10 and
+    junk (``"lots"``, 0, -3, a list) must fall back to the caller's default.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value.strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
 
 
 def _read_logging_config():
