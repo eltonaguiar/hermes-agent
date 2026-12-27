@@ -67,6 +67,7 @@ from hermes_cli.doctor_state import (
     _check_skills_hub,
     _check_state_db,
 )
+from hermes_cli.doctor_residue import _check_retired_session_residue
 
 
 @doctor_check()
@@ -123,6 +124,7 @@ DOCTOR_CHECKS = (
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
     ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
+    (None, _check_retired_session_residue),
     (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), ('Web Surface & Sessions', _check_web_surface),
     (None, _check_command_installation), (None, _check_windows_profile_home_leftovers),
