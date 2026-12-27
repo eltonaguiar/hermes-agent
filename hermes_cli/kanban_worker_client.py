@@ -26,6 +26,26 @@ OWNER_WAIT_S = 180.0
 # Past the board lock wait: the owner's session setup and receipt before and after the write.
 ADMISSION_ANSWER_MARGIN_S = 60.0
 
+# ``kanban.run`` is idempotent per attempt (the owner re-reads the saved claim), so an answer of
+# ``storage_unavailable`` is not a lost claim: it is the owner's own state.db writer mutex staying
+# busy past its write patience, which is local contention and usually clears. Retry it a few times
+# with short jittered waits before failing the worker (which books a crash against the card). A full
+# disk is excluded: that does not clear. Total worst case here is ~10 s, well inside OWNER_WAIT_S.
+STORAGE_RETRY_DELAYS_S = (1.0, 2.0, 4.0)
+
+
+def _transient_storage_failure(exc) -> bool:
+    """True for a ``storage_unavailable`` RPC answer that a retry may clear (not a disk full).
+
+    Only the owner's storage verdict qualifies: a refusal (``stale_kanban_claim``,
+    ``permission_denied``) is the final answer and must fail at once.
+    """
+    from hermes_cli.gateway_client import GatewayRPCError
+    if not isinstance(exc, GatewayRPCError) or exc.code != 5001:
+        return False
+    data = exc.data or {}
+    return data.get('reason') == 'storage_unavailable' and data.get('cause') != 'disk_full'
+
 
 def admission_answer_budget():
     """Seconds to wait for ``kanban.run``'s answer: the longest the owner's admission write can
@@ -60,6 +80,7 @@ async def run(params, board_db):
     # worker, and one that stays silent for ``OWNER_WAIT_S`` fails the worker honestly.
     claim = _Claim(answered=time.monotonic())
     failures = 0
+    storage_retries = 0
     while True:
         seen = claim.answered
         try:
@@ -80,6 +101,18 @@ async def run(params, board_db):
         # that never came.
         except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
             if not restartable(exc):
+                if (_transient_storage_failure(exc)
+                        and storage_retries < len(STORAGE_RETRY_DELAYS_S)
+                        and claim.silent_for() < OWNER_WAIT_S):
+                    storage_retries += 1
+                    delay = jittered_backoff(
+                        storage_retries, base_delay=STORAGE_RETRY_DELAYS_S[storage_retries - 1],
+                        max_delay=STORAGE_RETRY_DELAYS_S[-1], jitter_ratio=0.5)
+                    print(
+                        f'Kanban owner storage busy; retrying in {delay:.1f}s '
+                        f'({storage_retries}/{len(STORAGE_RETRY_DELAYS_S)})', file=sys.stderr)
+                    await asyncio.sleep(delay)
+                    continue
                 raise
             if claim.silent_for() >= OWNER_WAIT_S:
                 # WebSocket errors can embed remote bodies; only our own messages are quoted.
