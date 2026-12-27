@@ -503,6 +503,15 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     # A safe worker loads no ``$HERMES_HOME`` provider plugins.
     if home is None or safe_worker_enabled():
         return False
+    # TTL before the stat: within the cadence window nothing below can change the outcome,
+    # so skip stat'ing config.yaml entirely. The stamp check used to run on every call
+    # (every per-model alias lookup), making a plain model list pay one filesystem stat per
+    # model; a config change is still picked up by the next due check (<= the TTL later, #176716).
+    if not force and (
+        layer.stamp_checked_at is not None
+        and now - layer.stamp_checked_at < _PLUGIN_DIR_STAMP_TTL_SECONDS
+    ):
+        return False
     config_stamp = _config_stamp(home) if layer.gates is not None else None
     if not (
         force

@@ -292,6 +292,7 @@ def declared_reasoning_efforts(
     model: Optional[str] = None,
     base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
+    compatible_providers: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, ...]:
     """User-declared per-model effort vocabulary from config.yaml, or ``()`` when unset.
 
@@ -300,7 +301,9 @@ def declared_reasoning_efforts(
     legacy ``custom_providers[].models.<model>`` are one normalized list. An explicit
     ``reasoning_efforts: [...]`` is the only source here; absent/unreadable config stays ``()``
     so every caller keeps its current behavior. ``config`` is a caller's already-loaded snapshot
-    (the picker payload reads config once for every model).
+    (the picker payload reads config once for every model). ``compatible_providers`` is that
+    snapshot's already-normalized provider list: a caller looping over thousands of models
+    passes it so every model does not re-normalize every provider entry (#176716).
     """
     model = str(model or "").strip()
     if not model:
@@ -309,7 +312,8 @@ def declared_reasoning_efforts(
         from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
 
         cfg = config if config is not None else load_config_readonly()
-        entries = get_compatible_custom_providers(cfg)
+        entries = (compatible_providers if compatible_providers is not None
+                   else get_compatible_custom_providers(cfg))
         if base_url:
             from hermes_cli.config_providers import _entries_for_route
 
@@ -337,25 +341,27 @@ def declared_reasoning_efforts(
 def declared_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
+    compatible_providers: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, ...]:
     """The user's per-model ``reasoning_efforts`` as a wire set, or ``()`` when undeclared.
 
     ``none`` is the Thinking-off switch, not a template level: the server handles it before the
     template sees an effort, so a declaration that omits it still lets the user turn thinking off.
     """
-    declared = declared_reasoning_efforts(provider, model, base_url, config)
+    declared = declared_reasoning_efforts(provider, model, base_url, config, compatible_providers)
     return declared if not declared or "none" in declared else ("none", *declared)
 
 
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
+    compatible_providers: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, ...]:
     """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
     else the managed local catalog's chat-template list; ``()`` when neither names any (the route
     then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
     read this one answer, so a menu never offers a level the wire would remap."""
-    declared = declared_route_efforts(provider, model, base_url, config)
+    declared = declared_route_efforts(provider, model, base_url, config, compatible_providers)
     if declared:
         return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts

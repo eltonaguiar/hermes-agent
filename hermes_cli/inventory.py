@@ -706,9 +706,21 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
+    # One normalized provider list for the whole payload: every model's explicit-efforts
+    # lookup used to re-normalize every providers entry, O(models x providers) per build (#176716).
+    compatible_providers = None
+    try:
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+
+        compatible_providers = get_compatible_custom_providers(
+            metadata_config if metadata_config is not None else load_config_readonly())
+    except Exception:  # the picker must never break on a config read
+        compatible_providers = None
+
     def _explicit_efforts(slug: str, model: str, base_url: str | None) -> tuple[str, ...]:
         try:
-            return explicit_route_efforts(slug, model, base_url, metadata_config)
+            return explicit_route_efforts(
+                slug, model, base_url, metadata_config, compatible_providers)
         except Exception:  # the picker must never break on a catalog read
             logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
             return ()
