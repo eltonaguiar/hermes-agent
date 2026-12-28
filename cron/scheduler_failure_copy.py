@@ -192,6 +192,16 @@ def inactivity_notice(job_name: str, job_id: str) -> str:
     )
 
 
+def storage_lock_notice(job_name: str, job_id: str) -> str:
+    """state.db writer-mutex timeout: local write contention, never the model service."""
+    return (
+        f"⚠️ Cron '{job_name}' failed: the local state database was locked (state.db writer "
+        f"mutex exceeded its patience) — that is write contention from concurrent sessions, "
+        f"not the AI model service. It usually clears on its own; run it again with "
+        f"`hermes cron run {job_id}` and see `hermes cron runs {job_id}` for the full output."
+    )
+
+
 def script_failed_notice(job_name: str, job_id: str, detail: str = "") -> str:
     """A job's script (or monitor source) failed for a reason other than a timeout before any
     model was invoked. A ``no_agent`` script may have run partway (it IS the job), so the copy
