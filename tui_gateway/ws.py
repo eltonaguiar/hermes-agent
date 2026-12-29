@@ -111,11 +111,10 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # sent before it, and writes keep arrival order among themselves; only the frames AFTER a read stop
 # waiting for it. The exception is a manual compress and what queued behind it (``_place``): reads of
 # that chat answer from before the summary, which takes minutes.
-# ``session.control.read`` is NOT one: the legacy snapshot asks the goal manager whether a loop is
-# blocked, which clears an expired wait by saving the whole goal it loaded, and a client applies the
-# reply as the loop's state. Beside a later ``/loop pause`` it could undo the persisted pause and
-# repaint "active" over the pause push, so it keeps arrival order with the control writes.
-_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
+# session.control.read IS now one: the snapshot is a pure projection of persisted state
+# (see tui_gateway/methods_session_control.py::_snapshot_control), so it no longer clears
+# expired waits or probes unrelated processes. It can run beside the serial lane.
+_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage", "session.control.read"})
 # Desktop's post-create burst. These qualify only on the session authority, whose handlers were read
 # as pure projections (gateway/session_ancillary.py, session_config.py, session_discovery.py,
 # session_complete_path.py, session_active_list.py); the legacy handlers are a different

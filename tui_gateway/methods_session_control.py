@@ -141,18 +141,28 @@ def _safe_heartbeat_snapshot(state) -> dict | None:
 
 
 def _snapshot_control(session_key: str) -> dict:
-    """Serialize persisted session-control state once, without wall-clock churn."""
+    """Serialize persisted session-control state once, without wall-clock churn.
+    
+    Pure projection: reads only persisted fields. Does NOT call GoalManager.is_waiting()
+    or _goal_blocks_loop_tick(), so it cannot clear expired wait barriers.
+    This lets session.control.read join the concurrent read lane instead of holding
+    the serial lane."""
     goal_state = _load_goal_state(session_key)
     loop_state = _load_loop_state(session_key)
     heartbeat_state = _load_heartbeat_state(session_key)
-    deferred_by_goal = bool(
-        loop_state is not None
-        and loop_state.status == "active"
-        and goal_state is not None
-        and goal_state.status == "active"
-        and _goal_blocks_loop_tick(session_key)
-    )
+    # Project the persisted barrier, not GoalManager.is_waiting(), which clears
+    # satisfied barriers and can query unrelated processes during a UI refresh.
+    # A goal is waiting when it has an active wait barrier. An expired barrier
+    # (until_at in the past) is still projected as-is (the client handles countdown).
     goal = _safe_goal_snapshot(goal_state)
+    deferred_by_goal = bool(
+        goal_state is not None
+        and goal_state.status == "active"
+        and goal is not None
+        and not goal.get("wait_barrier")
+        and loop_state is not None
+        and loop_state.status == "active"
+    )
     loop = _safe_loop_snapshot(loop_state, deferred_by_goal=deferred_by_goal)
     heartbeat = _safe_heartbeat_snapshot(heartbeat_state)
     return {

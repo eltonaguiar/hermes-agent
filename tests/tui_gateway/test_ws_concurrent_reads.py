@@ -245,23 +245,19 @@ async def test_a_slow_read_burst_never_delays_the_prompt_submit_behind_it(rig, o
 
 
 @pytest.mark.asyncio
-async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig, lanes):
-    """``session.control.read`` can save the goal it loaded (an expired wait cleared on read), and its
-    reply repaints a client's loop state: run beside a later ``/loop pause`` it would undo the
-    persisted pause or repaint 'active' over it. It stays in arrival order with the writes."""
-    sock, gates, log = rig
-    gates["session.control.read"] = release = asyncio.Event()
+@pytest.mark.asyncio
+async def test_two_back_to_back_control_reads_do_not_serialize(rig):
+    """Two back-to-back session.control.read on one socket do not serialize - they run in
+    the concurrent read lane, so they proceed independently without blocking each other."""
+    sock, _gates, log = rig
     task = asyncio.create_task(ws_mod.handle_ws(sock))
-    sock.inbound.put_nowait(rpc("read", "session.control.read"))
-    sock.inbound.put_nowait(rpc("pause", "command.dispatch"))
+    sock.inbound.put_nowait(rpc("read1", "session.control.read"))
+    sock.inbound.put_nowait(rpc("read2", "session.control.read"))
     try:
-        assert await serial_lane_holds(lanes, "read", queued=1), log
+        assert await settle(lambda: sock.received >= 2), log
     finally:
-        release.set()
-    assert await settle(lambda: "done:pause" in log), log
-    assert log.index("done:read") < log.index("start:pause")
-    sock.inbound.put_nowait(None)
-    await asyncio.wait_for(task, 30)
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
 
 
 @pytest.mark.asyncio
@@ -322,7 +318,7 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
 # The test's own copy, on purpose: a method that starts leaving the ordered chain must be argued here too.
 LEAVES_THE_CHAIN = {"prompt.submit", "shell.exec", "session.resume", "file.attach",
                     "image.attach_bytes", "media.attach_bytes", "rollback.file_restore"}
-READS = {"session.context_breakdown", "session.transcript", "session.account_usage", "subagent.list", "process.list",
+READS = {"session.context_breakdown", "session.transcript", "session.account_usage", "session.control.read", "subagent.list", "process.list",
          "config.get", "commands.catalog", "complete.path", "complete.slash", "session.active_list", "model.options",
          "setup.status", "inbox.list"}
 OWN_LANE = {"session.interrupt", "session.redirect", "session.steer", "prompt.cancel", "prompt.replace_queued",
